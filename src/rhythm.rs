@@ -36,11 +36,13 @@ impl RhythmExtractor {
     pub fn extract(&self, graph: &ProsodyGraph) -> Result<Vec<RhythmLayer>, ProsodyError> {
         graph.check()?;
         let (values, vectors) = symmetric_eigen(&graph.laplacian).ok_or_else(|| {
-            ProsodyError::DecompositionFailed("Laplacian is not symmetric, or no convergence".into())
+            ProsodyError::DecompositionFailed(
+                "Laplacian is not symmetric, or no convergence".into(),
+            )
         })?;
         let times = graph.nodes.iter().map(|n| n.time);
-        let span = times.clone().fold(f64::NEG_INFINITY, f64::max)
-            - times.fold(f64::INFINITY, f64::min);
+        let span =
+            times.clone().fold(f64::NEG_INFINITY, f64::max) - times.fold(f64::INFINITY, f64::min);
 
         Ok(values
             .into_iter()
@@ -162,7 +164,13 @@ mod tests {
             nodes.push(ProsodyNode::new(i as f64 * 0.3, 1.0, 220.0, 0.15, 3000.0));
         }
         for i in 0..5 {
-            nodes.push(ProsodyNode::new(10.0 + i as f64 * 0.3, 1.0, 220.0, 0.15, 3000.0));
+            nodes.push(ProsodyNode::new(
+                10.0 + i as f64 * 0.3,
+                1.0,
+                220.0,
+                0.15,
+                3000.0,
+            ));
         }
         let graph = ProsodyGraph::build_full(nodes, 1.0).unwrap();
         let extractor = RhythmExtractor::new(5);

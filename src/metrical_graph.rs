@@ -1,9 +1,9 @@
 //! Construct weighted graphs from poetic corpora.
 //! Nodes = lines, edges = metrical/stress similarity, weights = syllable distance.
 
-use serde::{Deserialize, Serialize};
 use crate::error::ProsodyError;
 use crate::linalg::{jacobi_eigenvalues, MAX_NODES};
+use serde::{Deserialize, Serialize};
 
 /// A single line of poetry with metrical information.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,7 +19,11 @@ pub struct MetricalLine {
 impl MetricalLine {
     /// Create a new metrical line.
     pub fn new(syllables: Vec<f64>, stresses: Vec<bool>, language: String) -> Self {
-        Self { syllables, stresses, language }
+        Self {
+            syllables,
+            stresses,
+            language,
+        }
     }
 
     /// The number of syllables.
@@ -102,9 +106,12 @@ impl TryFrom<RawGraph> for MetricalGraph {
     type Error = ProsodyError;
     fn try_from(r: RawGraph) -> Result<Self, ProsodyError> {
         let n = r.adjacency.len();
-        let row_ok = |row: &Vec<f64>| row.len() == n && row.iter().all(|w| w.is_finite() && *w >= 0.0);
+        let row_ok =
+            |row: &Vec<f64>| row.len() == n && row.iter().all(|w| w.is_finite() && *w >= 0.0);
         if n > MAX_NODES || r.labels.len() != n || !r.adjacency.iter().all(row_ok) {
-            return Err(ProsodyError::InvalidParameter("not a weighted graph".into()));
+            return Err(ProsodyError::InvalidParameter(
+                "not a weighted graph".into(),
+            ));
         }
         Ok(MetricalGraph {
             adjacency: r.adjacency,
@@ -120,13 +127,19 @@ impl MetricalGraph {
     /// An error for more than `MAX_NODES` lines or a duration that is not finite.
     pub fn from_lines(lines: &[MetricalLine]) -> Result<Self, ProsodyError> {
         let n = lines.len();
-        if n > MAX_NODES || lines.iter().flat_map(|l| &l.syllables).any(|s| !s.is_finite()) {
+        if n > MAX_NODES
+            || lines
+                .iter()
+                .flat_map(|l| &l.syllables)
+                .any(|s| !s.is_finite())
+        {
             return Err(ProsodyError::InvalidParameter(format!(
                 "at most {MAX_NODES} lines, with finite durations"
             )));
         }
         let mut adj = vec![vec![0.0; n]; n];
-        let labels: Vec<String> = lines.iter()
+        let labels: Vec<String> = lines
+            .iter()
             .enumerate()
             .map(|(i, l)| format!("{}:{}", l.language, i))
             .collect();
@@ -138,7 +151,10 @@ impl MetricalGraph {
                 adj[j][i] = w;
             }
         }
-        Ok(Self { adjacency: adj, labels })
+        Ok(Self {
+            adjacency: adj,
+            labels,
+        })
     }
 
     /// Number of nodes.
@@ -175,13 +191,19 @@ impl MetricalGraph {
     /// Compute the normalized Laplacian: L_norm = D^{-1/2} L D^{-1/2}.
     pub fn normalized_laplacian(&self) -> Vec<Vec<f64>> {
         let n = self.node_count();
-        let deg: Vec<f64> = (0..n).map(|i| self.adjacency[i].iter().sum::<f64>().max(1e-12)).collect();
+        let deg: Vec<f64> = (0..n)
+            .map(|i| self.adjacency[i].iter().sum::<f64>().max(1e-12))
+            .collect();
         let mut l = vec![vec![0.0; n]; n];
         for i in 0..n {
             for j in 0..n {
                 if i == j {
                     // A line with no links counts as 0, not 1.
-                    l[i][i] = if self.adjacency[i].iter().sum::<f64>() > 0.0 { 1.0 } else { 0.0 };
+                    l[i][i] = if self.adjacency[i].iter().sum::<f64>() > 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
                 } else {
                     l[i][j] = -self.adjacency[i][j] / (deg[i].sqrt() * deg[j].sqrt());
                 }
@@ -248,7 +270,9 @@ mod tests {
     fn iambic_pentameter() -> MetricalLine {
         MetricalLine::new(
             vec![1.0; 10],
-            vec![false, true, false, true, false, true, false, true, false, true],
+            vec![
+                false, true, false, true, false, true, false, true, false, true,
+            ],
             "English".into(),
         )
     }
@@ -264,7 +288,9 @@ mod tests {
     fn blank_verse_line() -> MetricalLine {
         MetricalLine::new(
             vec![1.0; 10],
-            vec![false, true, false, true, false, true, false, true, false, true],
+            vec![
+                false, true, false, true, false, true, false, true, false, true,
+            ],
             "English".into(),
         )
     }
@@ -274,8 +300,8 @@ mod tests {
         MetricalLine::new(
             vec![1.0; 16],
             vec![
-                false, true, false, true, false, true, false, false,
-                false, true, false, true, false, true, false, false,
+                false, true, false, true, false, true, false, false, false, true, false, true,
+                false, true, false, false,
             ],
             "Sanskrit".into(),
         )
@@ -359,7 +385,11 @@ mod tests {
         let lap = graph.laplacian();
         for row in &lap {
             let sum: f64 = row.iter().sum();
-            assert!(sum.abs() < 1e-9, "Laplacian row should sum to 0, got {}", sum);
+            assert!(
+                sum.abs() < 1e-9,
+                "Laplacian row should sum to 0, got {}",
+                sum
+            );
         }
     }
 

@@ -1,9 +1,9 @@
 //! Encode rhyme schemes as adjacency matrices.
 //! ABAB vs AABB have different spectral radii.
 
-use serde::{Deserialize, Serialize};
 use crate::error::ProsodyError;
 use crate::linalg::{jacobi_eigenvalues, MAX_NODES};
+use serde::{Deserialize, Serialize};
 
 /// A rhyme scheme encoded as pattern + adjacency matrix.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -24,7 +24,9 @@ impl TryFrom<RawScheme> for RhymeScheme {
     type Error = ProsodyError;
     fn try_from(r: RawScheme) -> Result<Self, ProsodyError> {
         if r.pattern.len() > MAX_NODES {
-            return Err(ProsodyError::InvalidParameter("rhyme scheme is too long".into()));
+            return Err(ProsodyError::InvalidParameter(
+                "rhyme scheme is too long".into(),
+            ));
         }
         Ok(RhymeScheme::new(r.pattern))
     }
@@ -33,7 +35,11 @@ impl TryFrom<RawScheme> for RhymeScheme {
 impl RhymeScheme {
     /// Create from a rhyme pattern like [0,1,0,1] for ABAB.
     pub fn new(pattern: Vec<usize>) -> Self {
-        let n = if pattern.len() > MAX_NODES { 0 } else { pattern.len() };
+        let n = if pattern.len() > MAX_NODES {
+            0
+        } else {
+            pattern.len()
+        };
         let mut adj = vec![vec![0.0; n]; n];
         for i in 0..n {
             for j in (i + 1)..n {
@@ -43,7 +49,10 @@ impl RhymeScheme {
                 }
             }
         }
-        Self { pattern, adjacency: adj }
+        Self {
+            pattern,
+            adjacency: adj,
+        }
     }
 
     /// Parse from a string like "ABAB" or "AABB" or "ABBA".
@@ -166,10 +175,10 @@ impl RhymeScheme {
 /// Rhyme scheme classification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RhymeType {
-    Alternating,  // ABAB
-    Coupled,      // AABB
-    Enclosed,     // ABBA
-    FreeVerse,    // No rhymes
+    Alternating, // ABAB
+    Coupled,     // AABB
+    Enclosed,    // ABBA
+    FreeVerse,   // No rhymes
     Other(String),
 }
 
@@ -236,7 +245,11 @@ mod tests {
         let free_r = radii[3];
 
         // Rhyming schemes have positive spectral radius; free verse has 0
-        assert!(free_r < 0.01, "Free verse should have near-zero spectral radius, got {}", free_r);
+        assert!(
+            free_r < 0.01,
+            "Free verse should have near-zero spectral radius, got {}",
+            free_r
+        );
         assert!(abab_r > 0.5, "ABAB should have meaningful spectral radius");
         assert!(aabb_r > 0.5, "AABB should have meaningful spectral radius");
     }
@@ -255,7 +268,10 @@ mod tests {
         // And free verse is spectrally distinct from both
         let free = RhymeScheme::from_str("ABCD");
         let dist_abab_free = abab.spectral_distance(&free);
-        assert!(dist_abab_free > 0.01, "Rhyming vs free verse should differ spectrally");
+        assert!(
+            dist_abab_free > 0.01,
+            "Rhyming vs free verse should differ spectrally"
+        );
     }
 
     #[test]

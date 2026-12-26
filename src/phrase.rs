@@ -114,7 +114,13 @@ mod tests {
         }
         // Cluster 2: times 10-12
         for i in 0..6 {
-            nodes.push(ProsodyNode::new(10.0 + i as f64 * 0.4, 0.8, 350.0, 0.2, 4000.0));
+            nodes.push(ProsodyNode::new(
+                10.0 + i as f64 * 0.4,
+                0.8,
+                350.0,
+                0.2,
+                4000.0,
+            ));
         }
         ProsodyGraph::build_full(nodes, 1.0).unwrap()
     }
@@ -136,7 +142,10 @@ mod tests {
         let graph = make_two_cluster_graph();
         let segmenter = PhraseSegmenter::new(4);
         let phrases = segmenter.segment(&graph).unwrap();
-        assert!(phrases.len() >= 2, "should find at least 2 phrases for 2 clusters");
+        assert!(
+            phrases.len() >= 2,
+            "should find at least 2 phrases for 2 clusters"
+        );
     }
 
     #[test]
@@ -196,10 +205,22 @@ mod tests {
             nodes.push(ProsodyNode::new(i as f64 * 0.3, 1.0, 200.0, 0.15, 2500.0));
         }
         for i in 0..4 {
-            nodes.push(ProsodyNode::new(8.0 + i as f64 * 0.3, 0.8, 300.0, 0.15, 3500.0));
+            nodes.push(ProsodyNode::new(
+                8.0 + i as f64 * 0.3,
+                0.8,
+                300.0,
+                0.15,
+                3500.0,
+            ));
         }
         for i in 0..4 {
-            nodes.push(ProsodyNode::new(16.0 + i as f64 * 0.3, 0.6, 400.0, 0.15, 4500.0));
+            nodes.push(ProsodyNode::new(
+                16.0 + i as f64 * 0.3,
+                0.6,
+                400.0,
+                0.15,
+                4500.0,
+            ));
         }
         let graph = ProsodyGraph::build_full(nodes, 1.0).unwrap();
         let segmenter = PhraseSegmenter::new(5);

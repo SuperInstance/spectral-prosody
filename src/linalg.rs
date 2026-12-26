@@ -126,7 +126,9 @@ pub fn symmetric_eigen(mat: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
 /// Eigenvalues of a real symmetric matrix, ascending.
 /// Empty when [`symmetric_eigen`] gives no answer.
 pub fn jacobi_eigenvalues(mat: &[Vec<f64>]) -> Vec<f64> {
-    symmetric_eigen(mat).map(|(values, _)| values).unwrap_or_default()
+    symmetric_eigen(mat)
+        .map(|(values, _)| values)
+        .unwrap_or_default()
 }
 
 /// Matrix multiplication. `None` if the shapes do not fit.
@@ -152,7 +154,11 @@ pub fn transpose(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     if a.iter().any(|r| r.len() != cols) {
         return None;
     }
-    Some((0..cols).map(|j| a.iter().map(|r| r[j]).collect()).collect())
+    Some(
+        (0..cols)
+            .map(|j| a.iter().map(|r| r[j]).collect())
+            .collect(),
+    )
 }
 
 /// Sum of the diagonal. `None` if the matrix is not square.
@@ -165,7 +171,11 @@ pub fn trace(a: &[Vec<f64>]) -> Option<f64> {
 
 /// Compute the Frobenius norm of a matrix.
 pub fn frobenius_norm(a: &[Vec<f64>]) -> f64 {
-    a.iter().flat_map(|row| row.iter()).map(|x| x * x).sum::<f64>().sqrt()
+    a.iter()
+        .flat_map(|row| row.iter())
+        .map(|x| x * x)
+        .sum::<f64>()
+        .sqrt()
 }
 
 #[cfg(test)]
@@ -185,7 +195,7 @@ mod tests {
     fn test_gaussian_2x2() {
         let a = vec![vec![2.0, 1.0], vec![5.0, 3.0]];
         let b = vec![11.0, 27.0]; // x=6, y=-1 => 12-1=11, 30-3=27 ✓ (no: 2*6+(-1)=11, 5*6+3*(-1)=27) => no. x=6,y=-1 => 2*6+(-1)=11, 30-3=27 => y=-1, so b=27, 5*6+3*(-1)=27 ✓
-        // Actually let me recheck: 2x+y=11, 5x+3y=27 => from first y=11-2x => 5x+33-6x=27 => -x=-6 => x=6, y=-1
+                                  // Actually let me recheck: 2x+y=11, 5x+3y=27 => from first y=11-2x => 5x+33-6x=27 => -x=-6 => x=6, y=-1
         let x = gaussian_eliminate(&a, &b).unwrap();
         assert!((x[0] - 6.0).abs() < 1e-9);
         assert!((x[1] - (-1.0)).abs() < 1e-9);
@@ -221,7 +231,11 @@ mod tests {
 
     #[test]
     fn test_jacobi_3x3() {
-        let a = vec![vec![2.0, -1.0, 0.0], vec![-1.0, 2.0, -1.0], vec![0.0, -1.0, 2.0]];
+        let a = vec![
+            vec![2.0, -1.0, 0.0],
+            vec![-1.0, 2.0, -1.0],
+            vec![0.0, -1.0, 2.0],
+        ];
         let eigs = jacobi_eigenvalues(&a);
         // Path graph P3 eigenvalues: 2-√2, 2, 2+√2
         let sqrt2 = 2.0_f64.sqrt();

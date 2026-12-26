@@ -10,13 +10,13 @@
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
-pub mod metrical_graph;
+pub mod dial_scan;
+pub mod iso_breath;
 pub mod laplacian_scan;
+pub mod linalg;
+pub mod metrical_graph;
 pub mod rhyme_adjacency;
 pub mod tradition_embedding;
-pub mod iso_breath;
-pub mod dial_scan;
-pub mod linalg;
 
 pub mod error;
 pub mod feature;
@@ -32,7 +32,7 @@ pub use phrase::{Phrase, PhraseSegmenter};
 pub use prosody::{graph_from_features, ProsodyGraph, ProsodyNode};
 pub use rhythm::{algebraic_connectivity, RhythmExtractor, RhythmLayer};
 
-pub use metrical_graph::{MetricalLine, MetricalGraph};
 pub use laplacian_scan::SpectralSignature;
+pub use metrical_graph::{MetricalGraph, MetricalLine};
 pub use rhyme_adjacency::RhymeScheme;
 pub use tradition_embedding::TraditionEmbedding;

@@ -32,10 +32,7 @@ impl ProsodyFeature {
                 need: 2,
             });
         }
-        let intervals: Vec<f64> = onset_times
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .collect();
+        let intervals: Vec<f64> = onset_times.windows(2).map(|w| w[1] - w[0]).collect();
         Ok(Self::new("timing", intervals, 1.0))
     }
 
@@ -66,7 +63,11 @@ impl ProsodyFeature {
                 "sample_rate and fft_size must be positive".into(),
             ));
         }
-        if magnitudes.iter().flatten().any(|m| !(m.is_finite() && *m >= 0.0)) {
+        if magnitudes
+            .iter()
+            .flatten()
+            .any(|m| !(m.is_finite() && *m >= 0.0))
+        {
             return Err(ProsodyError::InvalidParameter(
                 "magnitudes must be finite and not negative".into(),
             ));
@@ -125,7 +126,9 @@ fn check_audio(samples: &[f64], sample_rate: f64, frame_size: usize) -> Result<(
         ));
     }
     if samples.iter().any(|s| !s.is_finite()) {
-        return Err(ProsodyError::InvalidParameter("samples must be finite".into()));
+        return Err(ProsodyError::InvalidParameter(
+            "samples must be finite".into(),
+        ));
     }
     Ok(())
 }
@@ -252,7 +255,9 @@ mod tests {
         let sr = 44100.0;
         let freq = 440.0;
         let n = (sr * 0.05) as usize;
-        let samples: Vec<f64> = (0..n).map(|i| (2.0 * PI * freq * i as f64 / sr).sin()).collect();
+        let samples: Vec<f64> = (0..n)
+            .map(|i| (2.0 * PI * freq * i as f64 / sr).sin())
+            .collect();
         let pitch = estimate_pitch(&samples, sr, 2048, 100.0, 2000.0).unwrap();
         if !pitch.values.is_empty() && pitch.values[0] > 0.0 {
             assert!((pitch.values[0] - freq).abs() < 20.0);

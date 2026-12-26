@@ -1,10 +1,10 @@
 //! Compute graph Laplacian eigenvalues for poetic traditions.
 //! Each tradition becomes a point in spectral space.
 
-use serde::{Deserialize, Serialize};
-use crate::metrical_graph::{MetricalGraph, MetricalLine};
 use crate::error::ProsodyError;
 use crate::linalg::jacobi_eigenvalues;
+use crate::metrical_graph::{MetricalGraph, MetricalLine};
+use serde::{Deserialize, Serialize};
 
 /// Spectral signature of a poetic tradition.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,7 +40,10 @@ impl SpectralSignature {
 
     /// Spectral radius = largest eigenvalue magnitude.
     pub fn spectral_radius(&self) -> f64 {
-        self.eigenvalues.iter().map(|e| e.abs()).fold(0.0_f64, f64::max)
+        self.eigenvalues
+            .iter()
+            .map(|e| e.abs())
+            .fold(0.0_f64, f64::max)
     }
 
     /// λ₂ − λ₁, or NaN if there are fewer than two eigenvalues.
@@ -90,7 +93,11 @@ impl SpectralSignature {
 
     /// Normalize eigenvalues by the largest to enable cross-tradition comparison.
     pub fn normalized(&self) -> SpectralSignature {
-        let max_eig = self.eigenvalues.iter().map(|e| e.abs()).fold(0.0_f64, f64::max);
+        let max_eig = self
+            .eigenvalues
+            .iter()
+            .map(|e| e.abs())
+            .fold(0.0_f64, f64::max);
         let factor = if max_eig > 1e-12 { 1.0 / max_eig } else { 1.0 };
         SpectralSignature {
             eigenvalues: self.eigenvalues.iter().map(|e| e * factor).collect(),
@@ -100,7 +107,10 @@ impl SpectralSignature {
 }
 
 /// Classify a poem into a tradition by finding the closest spectral match.
-pub fn classify_tradition(query: &SpectralSignature, traditions: &[SpectralSignature]) -> Option<String> {
+pub fn classify_tradition(
+    query: &SpectralSignature,
+    traditions: &[SpectralSignature],
+) -> Option<String> {
     if query.eigenvalues.is_empty() {
         return None;
     }
@@ -143,35 +153,49 @@ mod tests {
     use crate::metrical_graph::MetricalLine;
 
     fn english_iambic_lines() -> Vec<MetricalLine> {
-        (0..5).map(|i| {
-            MetricalLine::new(
-                vec![1.0; 10],
-                vec![false, true, false, true, false, true, false, true, false, true],
-                format!("English-{}", i),
-            )
-        }).collect()
+        (0..5)
+            .map(|i| {
+                MetricalLine::new(
+                    vec![1.0; 10],
+                    vec![
+                        false, true, false, true, false, true, false, true, false, true,
+                    ],
+                    format!("English-{}", i),
+                )
+            })
+            .collect()
     }
 
     fn french_alexandrine_lines() -> Vec<MetricalLine> {
-        (0..5).map(|i| {
-            // French alexandrine: 12 syllables, hemistich at 6
-            MetricalLine::new(
-                vec![1.0; 12],
-                vec![false, false, false, true, false, false, false, false, false, true, false, false],
-                format!("French-{}", i),
-            )
-        }).collect()
+        (0..5)
+            .map(|i| {
+                // French alexandrine: 12 syllables, hemistich at 6
+                MetricalLine::new(
+                    vec![1.0; 12],
+                    vec![
+                        false, false, false, true, false, false, false, false, false, true, false,
+                        false,
+                    ],
+                    format!("French-{}", i),
+                )
+            })
+            .collect()
     }
 
     #[allow(dead_code)]
     fn sanskrit_sloka_lines() -> Vec<MetricalLine> {
-        (0..5).map(|i| {
-            MetricalLine::new(
-                vec![1.0; 16],
-                vec![false, true, false, true, false, true, false, false, false, true, false, true, false, true, false, false],
-                format!("Sanskrit-{}", i),
-            )
-        }).collect()
+        (0..5)
+            .map(|i| {
+                MetricalLine::new(
+                    vec![1.0; 16],
+                    vec![
+                        false, true, false, true, false, true, false, false, false, true, false,
+                        true, false, true, false, false,
+                    ],
+                    format!("Sanskrit-{}", i),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -186,7 +210,10 @@ mod tests {
     fn test_fiedler_value_positive() {
         let sig = SpectralSignature::from_lines(&english_iambic_lines(), "English").unwrap();
         // Connected graph => Fiedler value > 0
-        assert!(sig.fiedler_value() > 0.0, "Fiedler value should be positive for connected graph");
+        assert!(
+            sig.fiedler_value() > 0.0,
+            "Fiedler value should be positive for connected graph"
+        );
     }
 
     #[test]
@@ -200,7 +227,10 @@ mod tests {
         let sig1 = SpectralSignature::from_lines(&english_iambic_lines(), "English1").unwrap();
         let sig2 = SpectralSignature::from_lines(&english_iambic_lines(), "English2").unwrap();
         // Same lines => identical signature
-        assert!(sig1.distance_to(&sig2) < 0.1, "Same tradition should be spectrally close");
+        assert!(
+            sig1.distance_to(&sig2) < 0.1,
+            "Same tradition should be spectrally close"
+        );
     }
 
     #[test]
@@ -220,7 +250,11 @@ mod tests {
         let sig1 = SpectralSignature::from_lines(&english_iambic_lines(), "E1").unwrap();
         let sig2 = SpectralSignature::from_lines(&english_iambic_lines(), "E2").unwrap();
         let sim = sig1.cosine_similarity(&sig2);
-        assert!(sim > 0.99, "Identical traditions should have cosine sim ~1, got {}", sim);
+        assert!(
+            sim > 0.99,
+            "Identical traditions should have cosine sim ~1, got {}",
+            sim
+        );
     }
 
     #[test]
@@ -246,8 +280,16 @@ mod tests {
     fn test_normalized_signature() {
         let sig = SpectralSignature::from_lines(&english_iambic_lines(), "English").unwrap();
         let normed = sig.normalized();
-        let max_abs = normed.eigenvalues.iter().map(|e| e.abs()).fold(0.0_f64, f64::max);
-        assert!((max_abs - 1.0).abs() < 0.01, "Normalized max eigenvalue should be ~1, got {}", max_abs);
+        let max_abs = normed
+            .eigenvalues
+            .iter()
+            .map(|e| e.abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            (max_abs - 1.0).abs() < 0.01,
+            "Normalized max eigenvalue should be ~1, got {}",
+            max_abs
+        );
     }
 
     #[test]

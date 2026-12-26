@@ -1,6 +1,6 @@
 use crate::error::ProsodyError;
-use crate::rhythm::RhythmLayer;
 use crate::prosody::ProsodyNode;
+use crate::rhythm::RhythmLayer;
 
 /// A simple MIDI note representation.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -29,11 +29,16 @@ pub fn layers_to_midi(
     }
 
     if !(bpm.is_finite() && bpm > 0.0) {
-        return Err(ProsodyError::InvalidParameter("bpm must be positive".into()));
+        return Err(ProsodyError::InvalidParameter(
+            "bpm must be positive".into(),
+        ));
     }
-    let finite = |n: &ProsodyNode| n.time.is_finite() && n.duration.is_finite() && n.pitch.is_finite();
+    let finite =
+        |n: &ProsodyNode| n.time.is_finite() && n.duration.is_finite() && n.pitch.is_finite();
     if !nodes.iter().all(finite) {
-        return Err(ProsodyError::InvalidParameter("node values must be finite".into()));
+        return Err(ProsodyError::InvalidParameter(
+            "node values must be finite".into(),
+        ));
     }
 
     let beat_duration = 60.0 / bpm; // seconds per beat
@@ -203,8 +208,20 @@ mod tests {
     #[test]
     fn test_notes_to_csv() {
         let notes = vec![
-            MidiNote { pitch: 60, velocity: 100, start_time: 0.0, duration: 0.5, channel: 0 },
-            MidiNote { pitch: 64, velocity: 80, start_time: 0.5, duration: 0.5, channel: 0 },
+            MidiNote {
+                pitch: 60,
+                velocity: 100,
+                start_time: 0.0,
+                duration: 0.5,
+                channel: 0,
+            },
+            MidiNote {
+                pitch: 64,
+                velocity: 80,
+                start_time: 0.5,
+                duration: 0.5,
+                channel: 0,
+            },
         ];
         let csv = notes_to_csv(&notes);
         assert!(csv.contains("pitch,velocity"));

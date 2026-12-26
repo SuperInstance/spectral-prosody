@@ -2,7 +2,8 @@
 //! Nodes = lines, edges = metrical/stress similarity, weights = syllable distance.
 
 use serde::{Deserialize, Serialize};
-use crate::linalg;
+use crate::error::ProsodyError;
+use crate::linalg::{jacobi_eigenvalues, MAX_NODES};
 
 /// A single line of poetry with metrical information.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +84,7 @@ impl MetricalLine {
 
 /// Weighted graph where nodes are metrical lines and edges encode similarity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "RawGraph")]
 pub struct MetricalGraph {
     /// Weighted adjacency matrix.
     pub adjacency: Vec<Vec<f64>>,
@@ -90,11 +92,39 @@ pub struct MetricalGraph {
     pub labels: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct RawGraph {
+    adjacency: Vec<Vec<f64>>,
+    labels: Vec<String>,
+}
+
+impl TryFrom<RawGraph> for MetricalGraph {
+    type Error = ProsodyError;
+    fn try_from(r: RawGraph) -> Result<Self, ProsodyError> {
+        let n = r.adjacency.len();
+        let row_ok = |row: &Vec<f64>| row.len() == n && row.iter().all(|w| w.is_finite() && *w >= 0.0);
+        if n > MAX_NODES || r.labels.len() != n || !r.adjacency.iter().all(row_ok) {
+            return Err(ProsodyError::InvalidParameter("not a weighted graph".into()));
+        }
+        Ok(MetricalGraph {
+            adjacency: r.adjacency,
+            labels: r.labels,
+        })
+    }
+}
+
 impl MetricalGraph {
     /// Build a metrical graph from lines.
     /// Edge weights = metrical similarity between lines.
-    pub fn from_lines(lines: &[MetricalLine]) -> Self {
+    ///
+    /// An error for more than `MAX_NODES` lines or a duration that is not finite.
+    pub fn from_lines(lines: &[MetricalLine]) -> Result<Self, ProsodyError> {
         let n = lines.len();
+        if n > MAX_NODES || lines.iter().flat_map(|l| &l.syllables).any(|s| !s.is_finite()) {
+            return Err(ProsodyError::InvalidParameter(format!(
+                "at most {MAX_NODES} lines, with finite durations"
+            )));
+        }
         let mut adj = vec![vec![0.0; n]; n];
         let labels: Vec<String> = lines.iter()
             .enumerate()
@@ -108,7 +138,7 @@ impl MetricalGraph {
                 adj[j][i] = w;
             }
         }
-        Self { adjacency: adj, labels }
+        Ok(Self { adjacency: adj, labels })
     }
 
     /// Number of nodes.
@@ -150,7 +180,8 @@ impl MetricalGraph {
         for i in 0..n {
             for j in 0..n {
                 if i == j {
-                    l[i][i] = 1.0;
+                    // A line with no links counts as 0, not 1.
+                    l[i][i] = if self.adjacency[i].iter().sum::<f64>() > 0.0 { 1.0 } else { 0.0 };
                 } else {
                     l[i][j] = -self.adjacency[i][j] / (deg[i].sqrt() * deg[j].sqrt());
                 }
@@ -159,38 +190,32 @@ impl MetricalGraph {
         l
     }
 
-    /// Compute the Cheeger constant (approximate via Fiedler vector).
-    /// The Cheeger constant h(G) measures the "bottleneck" of the graph.
+    /// Upper bound √(2λ₂) on the conductance of the graph, λ₂ being the second
+    /// eigenvalue of the normalized Laplacian (Cheeger's inequality). It is not
+    /// the Cheeger constant itself. 0 for fewer than two lines; NaN if the
+    /// eigenvalues could not be computed.
     pub fn cheeger_constant(&self) -> f64 {
-        let n = self.node_count();
-        if n < 2 {
+        if self.node_count() < 2 {
             return 0.0;
         }
-        let lap = self.laplacian();
-        let eigs = crate::linalg::jacobi_eigenvalues(&lap, 500);
-        // Fiedler value = second-smallest eigenvalue
-        let fiedler = eigs.get(1).copied().unwrap_or(0.0);
-        // Cheeger inequality: h²/2 ≤ λ₂ ≤ 2h
-        // Approximate h ≈ sqrt(2 * λ₂) as lower bound
-        (2.0 * fiedler.max(0.0)).sqrt()
+        jacobi_eigenvalues(&self.normalized_laplacian())
+            .get(1)
+            .map_or(f64::NAN, |l| (2.0 * l.max(0.0)).sqrt())
     }
 
-    /// Expected random walk traversal time (mean first passage time).
-    /// Interpretation: higher = more complex metrical structure.
+    /// Kemeny's constant of the random walk on the graph: Σ 1/λ over the
+    /// non-zero eigenvalues of the normalized Laplacian. Infinite if the graph
+    /// is not connected; NaN if the eigenvalues could not be computed.
     pub fn expected_traversal_time(&self) -> f64 {
-        let n = self.node_count() as f64;
-        if n < 2.0 {
+        if self.node_count() < 2 {
             return 0.0;
         }
-        let lap = self.laplacian();
-        let eigs = crate::linalg::jacobi_eigenvalues(&lap, 500);
-        // For random walk on graph, mean first passage time relates to eigenvalues
-        // Kemeny's constant ≈ sum of 1/λᵢ for non-zero eigenvalues
-        let kemeny: f64 = eigs.iter()
-            .filter(|&&e| e.abs() > 1e-10)
-            .map(|&e| 1.0 / e)
-            .sum();
-        kemeny
+        let eigs = jacobi_eigenvalues(&self.normalized_laplacian());
+        match eigs.get(1) {
+            None => f64::NAN,
+            Some(&l) if l <= 1e-10 => f64::INFINITY,
+            Some(_) => eigs[1..].iter().map(|e| 1.0 / e).sum(),
+        }
     }
 
     /// Total edge weight.
@@ -318,7 +343,7 @@ mod tests {
     #[test]
     fn test_graph_from_lines() {
         let lines = vec![iambic_pentameter(), trochaic_tetrameter(), sanskrit_sloka()];
-        let graph = MetricalGraph::from_lines(&lines);
+        let graph = MetricalGraph::from_lines(&lines).unwrap();
         assert_eq!(graph.node_count(), 3);
         assert_eq!(graph.labels.len(), 3);
         // Diagonal should be 0
@@ -330,7 +355,7 @@ mod tests {
     #[test]
     fn test_laplacian_rows_sum_zero() {
         let lines = vec![iambic_pentameter(), trochaic_tetrameter(), sanskrit_sloka()];
-        let graph = MetricalGraph::from_lines(&lines);
+        let graph = MetricalGraph::from_lines(&lines).unwrap();
         let lap = graph.laplacian();
         for row in &lap {
             let sum: f64 = row.iter().sum();
@@ -341,7 +366,7 @@ mod tests {
     #[test]
     fn test_cheeger_constant_positive() {
         let lines = vec![iambic_pentameter(), trochaic_tetrameter(), sanskrit_sloka()];
-        let graph = MetricalGraph::from_lines(&lines);
+        let graph = MetricalGraph::from_lines(&lines).unwrap();
         let h = graph.cheeger_constant();
         assert!(h >= 0.0, "Cheeger constant should be non-negative");
     }
@@ -349,7 +374,7 @@ mod tests {
     #[test]
     fn test_expected_traversal_time() {
         let lines = vec![iambic_pentameter(), trochaic_tetrameter(), sanskrit_sloka()];
-        let graph = MetricalGraph::from_lines(&lines);
+        let graph = MetricalGraph::from_lines(&lines).unwrap();
         let t = graph.expected_traversal_time();
         assert!(t > 0.0, "Expected traversal time should be positive");
     }
@@ -357,7 +382,7 @@ mod tests {
     #[test]
     fn test_graph_serde_roundtrip() {
         let lines = vec![iambic_pentameter(), trochaic_tetrameter()];
-        let graph = MetricalGraph::from_lines(&lines);
+        let graph = MetricalGraph::from_lines(&lines).unwrap();
         let json = serde_json::to_string(&graph).unwrap();
         let back: MetricalGraph = serde_json::from_str(&json).unwrap();
         assert_eq!(back.node_count(), graph.node_count());

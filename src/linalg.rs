@@ -1,5 +1,9 @@
 //! Linear algebra primitives: Gaussian elimination, Jacobi eigenvalue method.
+//! Also the size limit used across the crate.
 //! No external math dependencies — everything from scratch.
+
+/// Largest number of nodes (lines, syllables, rhymes) that is analysed.
+pub const MAX_NODES: usize = 1024;
 
 /// Solve Ax = b via Gaussian elimination with partial pivoting.
 pub fn gaussian_eliminate(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
@@ -7,11 +11,13 @@ pub fn gaussian_eliminate(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     if n == 0 || b.len() != n {
         return None;
     }
-    for row in a {
-        if row.len() != n {
-            return None;
-        }
+    if a.iter().any(|row| row.len() != n) || b.iter().any(|v| !v.is_finite()) {
+        return None;
     }
+    if a.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let tol = a.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs())) * n as f64 * 1e-13;
 
     // Augmented matrix
     let mut aug: Vec<Vec<f64>> = Vec::with_capacity(n);
@@ -32,7 +38,7 @@ pub fn gaussian_eliminate(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
                 max_row = r;
             }
         }
-        if max_val < 1e-12 {
+        if max_val <= tol {
             return None; // Singular
         }
         aug.swap(col, max_row);
@@ -49,9 +55,6 @@ pub fn gaussian_eliminate(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     // Back substitution
     let mut x = vec![0.0; n];
     for i in (0..n).rev() {
-        if aug[i][i].abs() < 1e-12 {
-            return None;
-        }
         let mut sum = aug[i][n];
         for j in (i + 1)..n {
             sum -= aug[i][j] * x[j];
@@ -61,106 +64,103 @@ pub fn gaussian_eliminate(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Compute eigenvalues of a real symmetric matrix using the Jacobi eigenvalue method.
-/// Returns eigenvalues sorted in ascending order.
-pub fn jacobi_eigenvalues(mat: &[Vec<f64>], max_iters: usize) -> Vec<f64> {
+/// Eigenvalues (ascending) and unit eigenvectors (`vectors[k]` belongs to
+/// `values[k]`) of a real symmetric matrix, by cyclic Jacobi sweeps.
+/// `None` if the matrix is not square, finite and symmetric, has more than
+/// [`MAX_NODES`] rows, or the sweeps do not converge.
+pub fn symmetric_eigen(mat: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
     let n = mat.len();
-    if n == 0 {
-        return vec![];
+    if n > MAX_NODES || mat.iter().any(|r| r.len() != n) {
+        return None;
     }
-    // Work on a copy
-    let mut a: Vec<Vec<f64>> = mat.to_vec();
-
-    // Repeatedly apply Givens rotations to zero off-diagonal elements
-    for _ in 0..max_iters {
-        // Find largest off-diagonal element
-        let mut max_val = 0.0_f64;
-        let mut p = 0usize;
-        let mut q = 1usize;
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if a[i][j].abs() > max_val {
-                    max_val = a[i][j].abs();
-                    p = i;
-                    q = j;
+    if mat.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let largest = mat.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    if (0..n).any(|i| (0..i).any(|j| (mat[i][j] - mat[j][i]).abs() > 1e-9 * largest)) {
+        return None;
+    }
+    let mut a = mat.to_vec();
+    // v[k] is the k-th eigenvector being built.
+    let mut v: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
+        .collect();
+    let tol = largest * 1e-13;
+    for _sweep in 0..100 {
+        let mut rotated = false;
+        for p in 0..n {
+            for q in p + 1..n {
+                if a[p][q].abs() <= tol {
+                    continue;
+                }
+                rotated = true;
+                let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+                let t = theta.signum() / (theta.abs() + theta.hypot(1.0));
+                let c = 1.0 / t.hypot(1.0);
+                let s = t * c;
+                for row in a.iter_mut() {
+                    let (x, y) = (row[p], row[q]);
+                    row[p] = c * x - s * y;
+                    row[q] = s * x + c * y;
+                }
+                for m in [&mut a, &mut v] {
+                    for k in 0..n {
+                        let (x, y) = (m[p][k], m[q][k]);
+                        m[p][k] = c * x - s * y;
+                        m[q][k] = s * x + c * y;
+                    }
                 }
             }
         }
-        if max_val < 1e-10 {
-            break; // Converged
-        }
-
-        // Compute rotation angle
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-
-        let theta = if (app - aqq).abs() < 1e-15 {
-            std::f64::consts::FRAC_PI_4
-        } else {
-            0.5 * (2.0 * apq / (app - aqq)).atan()
-        };
-        let c = theta.cos();
-        let s = theta.sin();
-
-        // Apply rotation: A' = G^T A G
-        // Update rows/cols p and q
-        let mut new_a = a.clone();
-        for i in 0..n {
-            if i != p && i != q {
-                let aip = a[i][p];
-                let aiq = a[i][q];
-                new_a[i][p] = c * aip + s * aiq;
-                new_a[p][i] = new_a[i][p];
-                new_a[i][q] = -s * aip + c * aiq;
-                new_a[q][i] = new_a[i][q];
-            }
-        }
-        new_a[p][p] = c * c * app + 2.0 * s * c * apq + s * s * aqq;
-        new_a[q][q] = s * s * app - 2.0 * s * c * apq + c * c * aqq;
-        new_a[p][q] = 0.0;
-        new_a[q][p] = 0.0;
-
-        a = new_a;
-    }
-
-    // Extract diagonal as eigenvalues
-    let mut eigenvalues: Vec<f64> = (0..n).map(|i| a[i][i]).collect();
-    eigenvalues.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    eigenvalues
-}
-
-/// Matrix multiplication for square matrices.
-pub fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let n = a.len();
-    let mut c = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for k in 0..n {
-                sum += a[i][k] * b[k][j];
-            }
-            c[i][j] = sum;
+        if !rotated {
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by(|&i, &j| a[i][i].total_cmp(&a[j][j]));
+            let values = order.iter().map(|&i| a[i][i]).collect();
+            let vectors = order.iter().map(|&i| v[i].clone()).collect();
+            return Some((values, vectors));
         }
     }
-    c
+    None
 }
 
-/// Transpose a square matrix.
-pub fn transpose(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let n = a.len();
-    let mut t = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            t[i][j] = a[j][i];
-        }
+/// Eigenvalues of a real symmetric matrix, ascending.
+/// Empty when [`symmetric_eigen`] gives no answer.
+pub fn jacobi_eigenvalues(mat: &[Vec<f64>]) -> Vec<f64> {
+    symmetric_eigen(mat).map(|(values, _)| values).unwrap_or_default()
+}
+
+/// Matrix multiplication. `None` if the shapes do not fit.
+pub fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let cols = b.first().map_or(0, Vec::len);
+    if a.iter().any(|r| r.len() != b.len()) || b.iter().any(|r| r.len() != cols) {
+        return None;
     }
-    t
+    Some(
+        a.iter()
+            .map(|row| {
+                (0..cols)
+                    .map(|j| row.iter().zip(b).map(|(x, r)| x * r[j]).sum())
+                    .collect()
+            })
+            .collect(),
+    )
 }
 
-/// Compute the trace of a square matrix.
-pub fn trace(a: &[Vec<f64>]) -> f64 {
-    (0..a.len()).map(|i| a[i][i]).sum()
+/// Transpose. `None` if the rows have different lengths.
+pub fn transpose(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let cols = a.first().map_or(0, Vec::len);
+    if a.iter().any(|r| r.len() != cols) {
+        return None;
+    }
+    Some((0..cols).map(|j| a.iter().map(|r| r[j]).collect()).collect())
+}
+
+/// Sum of the diagonal. `None` if the matrix is not square.
+pub fn trace(a: &[Vec<f64>]) -> Option<f64> {
+    a.iter()
+        .enumerate()
+        .map(|(i, r)| (r.len() == a.len()).then(|| r[i]))
+        .sum()
 }
 
 /// Compute the Frobenius norm of a matrix.
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn test_jacobi_identity() {
         let a = vec![vec![3.0, 0.0], vec![0.0, 7.0]];
-        let eigs = jacobi_eigenvalues(&a, 100);
+        let eigs = jacobi_eigenvalues(&a);
         assert!((eigs[0] - 3.0).abs() < 1e-6);
         assert!((eigs[1] - 7.0).abs() < 1e-6);
     }
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn test_jacobi_2x2() {
         let a = vec![vec![4.0, 1.0], vec![1.0, 3.0]];
-        let eigs = jacobi_eigenvalues(&a, 100);
+        let eigs = jacobi_eigenvalues(&a);
         // Eigenvalues: (7 ± sqrt(1+4))/2 = (7 ± sqrt(5))/2... no.
         // λ = (7 ± sqrt(7²-4*11))/2... no. det(A-λI) = (4-λ)(3-λ)-1 = λ²-7λ+11 = 0
         // λ = (7 ± sqrt(49-44))/2 = (7 ± sqrt(5))/2
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn test_jacobi_3x3() {
         let a = vec![vec![2.0, -1.0, 0.0], vec![-1.0, 2.0, -1.0], vec![0.0, -1.0, 2.0]];
-        let eigs = jacobi_eigenvalues(&a, 200);
+        let eigs = jacobi_eigenvalues(&a);
         // Path graph P3 eigenvalues: 2-√2, 2, 2+√2
         let sqrt2 = 2.0_f64.sqrt();
         assert!((eigs[0] - (2.0 - sqrt2)).abs() < 1e-4);
@@ -233,6 +233,6 @@ mod tests {
     #[test]
     fn test_trace() {
         let a = vec![vec![1.0, 2.0], vec![3.0, 4.0]];
-        assert!((trace(&a) - 5.0).abs() < 1e-9);
+        assert!((trace(&a).unwrap() - 5.0).abs() < 1e-9);
     }
 }

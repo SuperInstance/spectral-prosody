@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 use crate::laplacian_scan::SpectralSignature;
-use crate::tradition_embedding::TraditionEmbedding;
 
 /// A dial dimension measuring variation across traditions.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -21,7 +20,11 @@ impl DialDimension {
     }
 
     /// Range of positions.
+    /// Lowest and highest position; NaN for a dimension with none.
     pub fn range(&self) -> (f64, f64) {
+        if self.positions.is_empty() {
+            return (f64::NAN, f64::NAN);
+        }
         let vals: Vec<f64> = self.positions.iter().map(|(_, v)| *v).collect();
         let min = vals.iter().copied().fold(f64::INFINITY, f64::min);
         let max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -72,12 +75,17 @@ impl DialSpace {
     }
 
     /// Full dial distance between two traditions (Euclidean across all dimensions).
+    /// NaN if either name is unknown or there are no dimensions.
     pub fn full_dial_distance(&self, a: &str, b: &str) -> f64 {
+        if self.dimensions.is_empty() {
+            return f64::NAN;
+        }
         let mut sum_sq = 0.0;
         for dim in &self.dimensions {
-            if let Some(d) = dim.dial_distance(a, b) {
-                sum_sq += d * d;
-            }
+            let Some(d) = dim.dial_distance(a, b) else {
+                return f64::NAN;
+            };
+            sum_sq += d * d;
         }
         sum_sq.sqrt()
     }
@@ -95,11 +103,14 @@ pub fn spectral_dial_distance(a: &SpectralSignature, b: &SpectralSignature) -> f
 
 /// Rank traditions by proximity to a query tradition in dial space.
 pub fn rank_by_proximity(space: &DialSpace, query: &str) -> Vec<(String, f64)> {
+    if !space.traditions.iter().any(|t| t == query) {
+        return Vec::new();
+    }
     let mut results: Vec<(String, f64)> = space.traditions.iter()
         .filter(|t| *t != query)
         .map(|t| (t.clone(), space.full_dial_distance(query, t)))
         .collect();
-    results.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    results.sort_by(|a, b| a.1.total_cmp(&b.1));
     results
 }
 
@@ -112,7 +123,7 @@ mod tests {
         let lines: Vec<MetricalLine> = (0..4).map(|i| {
             MetricalLine::new(vec![1.0; n_syl], stresses.clone(), format!("{}-{}", name, i))
         }).collect();
-        SpectralSignature::from_lines(&lines, name)
+        SpectralSignature::from_lines(&lines, name).unwrap()
     }
 
     #[test]

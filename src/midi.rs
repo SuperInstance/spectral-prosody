@@ -13,6 +13,9 @@ pub struct MidiNote {
 }
 
 /// Export rhythmic layers as MIDI note patterns.
+///
+/// Nodes with no pitch (0 or less) make no note. A pitch outside MIDI's range
+/// is an error. Layers past the sixteenth share channel 15.
 pub fn layers_to_midi(
     layers: &[RhythmLayer],
     nodes: &[ProsodyNode],
@@ -25,11 +28,19 @@ pub fn layers_to_midi(
         return Err(ProsodyError::InsufficientNodes { got: 0, need: 1 });
     }
 
+    if !(bpm.is_finite() && bpm > 0.0) {
+        return Err(ProsodyError::InvalidParameter("bpm must be positive".into()));
+    }
+    let finite = |n: &ProsodyNode| n.time.is_finite() && n.duration.is_finite() && n.pitch.is_finite();
+    if !nodes.iter().all(finite) {
+        return Err(ProsodyError::InvalidParameter("node values must be finite".into()));
+    }
+
     let beat_duration = 60.0 / bpm; // seconds per beat
     let mut notes = Vec::new();
 
     for (channel, layer) in layers.iter().enumerate() {
-        let ch = (channel as u8).min(15);
+        let ch = channel.min(15) as u8;
 
         // Map eigenvector values to note events
         let vec_abs_max = layer
@@ -51,7 +62,17 @@ pub fn layers_to_midi(
             }
 
             let node = &nodes[i];
-            let pitch = frequency_to_midi(node.pitch).min(127.0) as u8;
+            let Some(midi) = frequency_to_midi(node.pitch) else {
+                continue;
+            };
+            let midi = midi.round();
+            if !(0.0..=127.0).contains(&midi) {
+                return Err(ProsodyError::InvalidParameter(format!(
+                    "pitch {} Hz is outside the MIDI range",
+                    node.pitch
+                )));
+            }
+            let pitch = midi as u8;
             let velocity = (normalized * 100.0).min(127.0) as u8;
             let start_time = node.time;
             let duration = node.duration.max(beat_duration * 0.25);
@@ -67,17 +88,15 @@ pub fn layers_to_midi(
     }
 
     // Sort by start time
-    notes.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap());
+    notes.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
 
     Ok(notes)
 }
 
 /// Convert a frequency in Hz to a MIDI note number.
-pub fn frequency_to_midi(freq: f64) -> f64 {
-    if freq <= 0.0 {
-        return 0.0;
-    }
-    12.0 * (freq / 440.0).log2() + 69.0
+/// `None` if the frequency is not positive and finite.
+pub fn frequency_to_midi(freq: f64) -> Option<f64> {
+    (freq > 0.0 && freq.is_finite()).then(|| 12.0 * (freq / 440.0).log2() + 69.0)
 }
 
 /// Convert a MIDI note number to a frequency in Hz.
@@ -122,12 +141,12 @@ mod tests {
     #[test]
     fn test_frequency_to_midi() {
         // A440 = MIDI 69
-        assert!((frequency_to_midi(440.0) - 69.0).abs() < 0.01);
+        assert!((frequency_to_midi(440.0).unwrap() - 69.0).abs() < 0.01);
         // Middle C ≈ 261.63 Hz = MIDI 60
-        assert!((frequency_to_midi(261.63) - 60.0).abs() < 0.01);
-        // Zero/negative → 0
-        assert_eq!(frequency_to_midi(0.0), 0.0);
-        assert_eq!(frequency_to_midi(-1.0), 0.0);
+        assert!((frequency_to_midi(261.63).unwrap() - 60.0).abs() < 0.01);
+        // Zero/negative have no note number
+        assert_eq!(frequency_to_midi(0.0), None);
+        assert_eq!(frequency_to_midi(-1.0), None);
     }
 
     #[test]
@@ -140,7 +159,7 @@ mod tests {
     fn test_midi_roundtrip() {
         for note in (21u8..108).step_by(7) {
             let freq = midi_to_frequency(note);
-            let back = frequency_to_midi(freq);
+            let back = frequency_to_midi(freq).unwrap();
             assert!((back - note as f64).abs() < 0.01, "note {note}: {back}");
         }
     }

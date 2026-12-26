@@ -2,10 +2,12 @@
 //! ABAB vs AABB have different spectral radii.
 
 use serde::{Deserialize, Serialize};
-use crate::linalg::jacobi_eigenvalues;
+use crate::error::ProsodyError;
+use crate::linalg::{jacobi_eigenvalues, MAX_NODES};
 
 /// A rhyme scheme encoded as pattern + adjacency matrix.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "RawScheme")]
 pub struct RhymeScheme {
     /// Rhyme class per line: lines with same index rhyme.
     pub pattern: Vec<usize>,
@@ -13,10 +15,25 @@ pub struct RhymeScheme {
     pub adjacency: Vec<Vec<f64>>,
 }
 
+#[derive(Deserialize)]
+struct RawScheme {
+    pattern: Vec<usize>,
+}
+
+impl TryFrom<RawScheme> for RhymeScheme {
+    type Error = ProsodyError;
+    fn try_from(r: RawScheme) -> Result<Self, ProsodyError> {
+        if r.pattern.len() > MAX_NODES {
+            return Err(ProsodyError::InvalidParameter("rhyme scheme is too long".into()));
+        }
+        Ok(RhymeScheme::new(r.pattern))
+    }
+}
+
 impl RhymeScheme {
     /// Create from a rhyme pattern like [0,1,0,1] for ABAB.
     pub fn new(pattern: Vec<usize>) -> Self {
-        let n = pattern.len();
+        let n = if pattern.len() > MAX_NODES { 0 } else { pattern.len() };
         let mut adj = vec![vec![0.0; n]; n];
         for i in 0..n {
             for j in (i + 1)..n {
@@ -31,7 +48,8 @@ impl RhymeScheme {
 
     /// Parse from a string like "ABAB" or "AABB" or "ABBA".
     pub fn from_str(s: &str) -> Self {
-        let pattern: Vec<usize> = s.chars()
+        let pattern: Vec<usize> = s
+            .chars()
             .filter(|c| c.is_ascii_alphabetic())
             .map(|c| (c as u8 - b'A') as usize)
             .collect();
@@ -67,7 +85,7 @@ impl RhymeScheme {
 
     /// Compute the graph Laplacian of the rhyme adjacency.
     pub fn laplacian(&self) -> Vec<Vec<f64>> {
-        let n = self.line_count();
+        let n = self.adjacency.len();
         let mut lap = vec![vec![0.0; n]; n];
         for i in 0..n {
             let deg: f64 = self.adjacency[i].iter().sum();
@@ -83,37 +101,50 @@ impl RhymeScheme {
 
     /// Spectral radius of the adjacency matrix = largest eigenvalue magnitude.
     pub fn spectral_radius(&self) -> f64 {
-        let eigs = jacobi_eigenvalues(&self.adjacency, 500);
+        let eigs = jacobi_eigenvalues(&self.adjacency);
+        if eigs.len() != self.line_count() {
+            return f64::NAN;
+        }
         eigs.iter().map(|e| e.abs()).fold(0.0_f64, f64::max)
     }
 
     /// Eigenvalues of the rhyme adjacency matrix.
     pub fn eigenvalues(&self) -> Vec<f64> {
-        jacobi_eigenvalues(&self.adjacency, 500)
+        jacobi_eigenvalues(&self.adjacency)
     }
 
     /// Fiedler value (algebraic connectivity).
     pub fn fiedler_value(&self) -> f64 {
         let lap = self.laplacian();
-        let eigs = jacobi_eigenvalues(&lap, 500);
-        eigs.get(1).copied().unwrap_or(0.0)
+        let eigs = jacobi_eigenvalues(&lap);
+        eigs.get(1).copied().unwrap_or(f64::NAN)
     }
 
-    /// Classify the rhyme scheme type.
+    /// Classify by which lines rhyme, whatever letters name them.
     pub fn classify(&self) -> RhymeType {
-        let s: String = self.pattern.iter()
-            .map(|&c| (b'A' + c as u8) as char)
+        // Number the rhyme classes in order of first appearance.
+        let mut seen = std::collections::HashMap::new();
+        let canonical: Vec<usize> = self
+            .pattern
+            .iter()
+            .map(|&c| {
+                let next = seen.len();
+                *seen.entry(c).or_insert(next)
+            })
             .collect();
         if self.rhyme_pair_count() == 0 {
-            RhymeType::FreeVerse
-        } else if s == "ABAB" {
-            RhymeType::Alternating
-        } else if s == "AABB" {
-            RhymeType::Coupled
-        } else if s == "ABBA" {
-            RhymeType::Enclosed
-        } else {
-            RhymeType::Other(s)
+            return RhymeType::FreeVerse;
+        }
+        match canonical.as_slice() {
+            [0, 1, 0, 1] => RhymeType::Alternating,
+            [0, 0, 1, 1] => RhymeType::Coupled,
+            [0, 1, 1, 0] => RhymeType::Enclosed,
+            _ => RhymeType::Other(
+                canonical
+                    .iter()
+                    .map(|&c| char::from_u32('A' as u32 + c as u32).unwrap_or('?'))
+                    .collect(),
+            ),
         }
     }
 
@@ -216,8 +247,8 @@ mod tests {
         let aabb = RhymeScheme::from_str("AABB");
         // ABAB and AABB both have 2 disjoint edges, so adjacency eigenvalues are the same.
         // But the Fiedler value of the Laplacian differs due to topology.
-        let fiedler_abab = abab.fiedler_value();
-        let fiedler_aabb = aabb.fiedler_value();
+        let _ = abab.fiedler_value();
+        let _ = aabb.fiedler_value();
         // At minimum they should both be positive (connected graphs... well these are not fully connected)
         // The real test: their classification is different
         assert_ne!(abab.classify(), aabb.classify());

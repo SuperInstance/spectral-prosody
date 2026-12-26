@@ -1,5 +1,6 @@
 use crate::error::ProsodyError;
 use crate::feature::ProsodyFeature;
+use crate::linalg::MAX_NODES;
 
 /// A single node in the prosody graph (beat / syllable / onset).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -13,10 +14,51 @@ pub struct ProsodyNode {
 
 /// Weighted graph built from prosody features.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawGraph")]
 pub struct ProsodyGraph {
     pub nodes: Vec<ProsodyNode>,
     pub edges: Vec<Vec<f64>>,
     pub laplacian: Vec<Vec<f64>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawGraph {
+    nodes: Vec<ProsodyNode>,
+    edges: Vec<Vec<f64>>,
+    laplacian: Vec<Vec<f64>>,
+}
+
+impl TryFrom<RawGraph> for ProsodyGraph {
+    type Error = ProsodyError;
+    fn try_from(r: RawGraph) -> Result<Self, ProsodyError> {
+        let graph = ProsodyGraph {
+            nodes: r.nodes,
+            edges: r.edges,
+            laplacian: r.laplacian,
+        };
+        graph.check()?;
+        Ok(graph)
+    }
+}
+
+fn check_nodes(nodes: &[ProsodyNode]) -> Result<(), ProsodyError> {
+    if nodes.len() < 2 {
+        return Err(ProsodyError::InsufficientNodes {
+            got: nodes.len(),
+            need: 2,
+        });
+    }
+    let finite = |n: &ProsodyNode| {
+        [n.time, n.energy, n.pitch, n.duration, n.spectral_centroid]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    if nodes.len() > MAX_NODES || !nodes.iter().all(finite) {
+        return Err(ProsodyError::InvalidParameter(format!(
+            "at most {MAX_NODES} nodes, all with finite values"
+        )));
+    }
+    Ok(())
 }
 
 impl ProsodyNode {
@@ -35,7 +77,8 @@ impl ProsodyGraph {
         if n < 2 {
             return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
         }
-        if sigma <= 0.0 {
+        check_nodes(&nodes)?;
+        if !(sigma.is_finite() && sigma > 0.0) {
             return Err(ProsodyError::InvalidParameter("sigma must be positive".into()));
         }
         let k = k.min(n - 1).max(1);
@@ -53,7 +96,7 @@ impl ProsodyGraph {
                     (j, (dt * dt + de * de * 0.01 + dp * dp * 0.0001).sqrt())
                 })
                 .collect();
-            dists.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            dists.sort_by(|a, b| a.1.total_cmp(&b.1));
 
             for &(j, _d) in dists.iter().take(k) {
                 let dt = nodes[i].time - nodes[j].time;
@@ -73,7 +116,8 @@ impl ProsodyGraph {
         if n < 2 {
             return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
         }
-        if sigma <= 0.0 {
+        check_nodes(&nodes)?;
+        if !(sigma.is_finite() && sigma > 0.0) {
             return Err(ProsodyError::InvalidParameter("sigma must be positive".into()));
         }
 
@@ -105,6 +149,21 @@ impl ProsodyGraph {
             }
         }
         lap
+    }
+
+    /// Check that the matrices fit the nodes and hold finite values.
+    pub fn check(&self) -> Result<(), ProsodyError> {
+        check_nodes(&self.nodes)?;
+        let n = self.nodes.len();
+        let fits = |m: &[Vec<f64>]| {
+            m.len() == n && m.iter().all(|r| r.len() == n && r.iter().all(|v| v.is_finite()))
+        };
+        if !fits(&self.edges) || !fits(&self.laplacian) {
+            return Err(ProsodyError::InvalidParameter(
+                "matrices do not fit the nodes".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Number of nodes.

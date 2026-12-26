@@ -16,7 +16,7 @@ pub struct Phrase {
 pub struct PhraseSegmenter {
     /// Maximum number of phrases to extract.
     pub max_phrases: usize,
-    /// Number of rhythm layers to use for clustering context.
+    /// Kept for callers that set it; segmentation uses the Fiedler vector only.
     pub num_layers: usize,
 }
 
@@ -33,101 +33,51 @@ impl PhraseSegmenter {
     pub fn new(max_phrases: usize) -> Self {
         Self {
             max_phrases,
-            num_layers: max_phrases * 2,
+            num_layers: max_phrases.saturating_mul(2),
         }
     }
 
-    /// Segment the graph into phrases using the Fiedler vector (2nd eigenvector).
+    /// Cut the sequence into at most `max_phrases` runs of consecutive nodes.
     ///
-    /// Strategy: Sort nodes by Fiedler vector value, then cut at sign changes
-    /// or at the largest gaps in sorted values.
+    /// Cuts are placed first where the Fiedler vector (2nd eigenvector) changes
+    /// sign between neighbours in time, then at its largest jumps. Nodes must be
+    /// in time order.
     pub fn segment(&self, graph: &ProsodyGraph) -> Result<Vec<Phrase>, ProsodyError> {
+        if self.max_phrases == 0 {
+            return Err(ProsodyError::InvalidParameter("max_phrases is 0".into()));
+        }
+        let layers = RhythmExtractor::new(2).extract(graph)?;
+        if graph.nodes.windows(2).any(|w| w[1].time < w[0].time) {
+            return Err(ProsodyError::InvalidParameter(
+                "nodes are not in time order".into(),
+            ));
+        }
         let n = graph.nodes.len();
-        if n < 2 {
-            return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
-        }
-
-        let extractor = RhythmExtractor::new(self.num_layers);
-        let layers = extractor.extract(graph)?;
-
-        if layers.is_empty() {
-            return Ok(vec![self.make_phrase(graph, 0, n - 1, "phrase_0")]);
-        }
-
-        // Use the Fiedler vector (2nd smallest eigenvalue's eigenvector) for bipartitioning
-        let fiedler = if layers.len() >= 2 {
-            &layers[1].eigenvector
-        } else {
-            &layers[0].eigenvector
+        let fiedler = &layers[1].eigenvector;
+        let size = |k: usize| {
+            let (a, b) = (fiedler[k - 1], fiedler[k]);
+            (a * b < 0.0, (b - a).abs())
         };
+        let mut cuts: Vec<usize> = (1..n).filter(|&k| size(k).1 > 1e-9).collect();
+        cuts.sort_by(|&x, &y| {
+            let (sx, gx) = size(x);
+            let (sy, gy) = size(y);
+            sy.cmp(&sx).then(gy.total_cmp(&gx))
+        });
+        cuts.truncate(self.max_phrases - 1);
+        cuts.sort_unstable();
+        cuts.push(n);
 
-        // Create sorted index by Fiedler value
-        let mut indices: Vec<usize> = (0..n).collect();
-        indices.sort_by(|&a, &b| fiedler[a].partial_cmp(&fiedler[b]).unwrap());
-
-        // Find natural boundaries: where Fiedler vector changes sign or has large gaps
-        let mut boundaries = Vec::new();
-        
-        // Sign-change boundaries
-        let mut prev_sign = fiedler[indices[0]].signum();
-        for (k, &idx) in indices.iter().enumerate().skip(1) {
-            let cur_sign = fiedler[idx].signum();
-            if cur_sign != prev_sign && cur_sign != 0.0 {
-                boundaries.push(k);
-                prev_sign = cur_sign;
-            }
-        }
-
-        // If we have too few boundaries, add gap-based boundaries
-        if boundaries.len() < self.max_phrases.saturating_sub(1) {
-            let mut gaps: Vec<(usize, f64)> = Vec::new();
-            for k in 1..n {
-                let gap = (fiedler[indices[k]] - fiedler[indices[k - 1]]).abs();
-                gaps.push((k, gap));
-            }
-            gaps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-
-            let mut all_boundaries: std::collections::BTreeSet<usize> = boundaries.into_iter().collect();
-            for (k, _) in gaps {
-                if all_boundaries.len() >= self.max_phrases.saturating_sub(1) {
-                    break;
-                }
-                all_boundaries.insert(k);
-            }
-            boundaries = all_boundaries.into_iter().collect();
-        }
-
-        // Truncate to max_phrases - 1 boundaries
-        boundaries.truncate(self.max_phrases.saturating_sub(1));
-        boundaries.sort_unstable();
-
-        // Build phrases from boundaries (in original index order)
-        let mut phrases = Vec::new();
         let mut start = 0;
-
-        for &boundary in &boundaries {
-            let end = boundary.saturating_sub(1);
-            if end >= start {
-                // Map back to original indices
-                let phrase_indices: Vec<usize> = indices[start..=end].to_vec();
-                let min_idx = *phrase_indices.iter().min().unwrap_or(&0);
-                let max_idx = *phrase_indices.iter().max().unwrap_or(&0);
-                let label = format!("phrase_{}", phrases.len());
-                phrases.push(self.make_phrase_from_indices(graph, &phrase_indices, min_idx, max_idx, &label));
-            }
-            start = boundary;
-        }
-
-        // Final phrase
-        if start < n {
-            let phrase_indices: Vec<usize> = indices[start..].to_vec();
-            let min_idx = *phrase_indices.iter().min().unwrap_or(&0);
-            let max_idx = *phrase_indices.iter().max().unwrap_or(&(n - 1));
-            let label = format!("phrase_{}", phrases.len());
-            phrases.push(self.make_phrase_from_indices(graph, &phrase_indices, min_idx, max_idx, &label));
-        }
-
-        Ok(phrases)
+        Ok(cuts
+            .iter()
+            .enumerate()
+            .map(|(i, &end)| {
+                let phrase = self.make_phrase(graph, start, end - 1, &format!("phrase_{i}"));
+                start = end;
+                phrase
+            })
+            .collect())
     }
 
     fn make_phrase(&self, graph: &ProsodyGraph, start: usize, end: usize, label: &str) -> Phrase {
@@ -137,32 +87,6 @@ impl PhraseSegmenter {
         Phrase {
             start_idx: start,
             end_idx: end,
-            label: label.to_string(),
-            average_energy,
-            contour,
-        }
-    }
-
-    fn make_phrase_from_indices(
-        &self,
-        graph: &ProsodyGraph,
-        indices: &[usize],
-        min_idx: usize,
-        max_idx: usize,
-        label: &str,
-    ) -> Phrase {
-        let average_energy = indices
-            .iter()
-            .map(|&i| graph.nodes[i].energy)
-            .sum::<f64>()
-            / indices.len().max(1) as f64;
-        let contour: Vec<f64> = indices
-            .iter()
-            .map(|&i| graph.nodes[i].pitch)
-            .collect();
-        Phrase {
-            start_idx: min_idx,
-            end_idx: max_idx,
             label: label.to_string(),
             average_energy,
             contour,

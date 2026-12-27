@@ -134,6 +134,30 @@ The tests cover:
 
 No external math libraries. All linear algebra implemented from scratch.
 
+## Installation
+
+```toml
+[dependencies]
+spectral-prosody = "0.2"
+```
+
+## Example
+
+See [`examples/basic.rs`](examples/basic.rs) for the smallest working use:
+
+```sh
+cargo run --example basic
+```
+
+## Links
+
+- API docs: https://docs.rs/spectral-prosody
+- crates.io: https://crates.io/crates/spectral-prosody
+- Sibling crate: [spectral-est](https://crates.io/crates/spectral-est)
+- Sibling crate: [spectral-fleet](https://crates.io/crates/spectral-fleet)
+- Sibling crate: [spectral-graph-v2](https://crates.io/crates/spectral-graph-v2)
+- Sibling crate: [spectral-conservation](https://crates.io/crates/spectral-conservation)
+
 ## License
 
 MIT

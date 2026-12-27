@@ -9,4 +9,10 @@ fn main() {
     let layers = RhythmExtractor::new(5).extract(&graph).unwrap(); // smallest eigenvalues first
     let phrases = PhraseSegmenter::new(4).segment(&graph).unwrap(); // runs of consecutive nodes
     let notes = layers_to_midi(&layers, &graph.nodes, 120.0).unwrap();
+    println!(
+        "layers={} phrases={} notes={}",
+        layers.len(),
+        phrases.len(),
+        notes.len()
+    );
 }

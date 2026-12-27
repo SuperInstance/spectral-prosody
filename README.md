@@ -2,7 +2,26 @@
 
 **Spectral graph theory applied to metrical patterns across languages.**
 
-Poetry traditions have spectral fingerprints — the eigenvalues of graph Laplacians constructed from metrical structure reveal deep structural properties. Independent cultures converge on isospectral meters, suggesting universal constraints from breath and cognition.
+Poetry traditions and spoken phrases can both be drawn as graphs. This crate builds those graphs and reads the eigenvalues of their Laplacians.
+
+## Install
+
+See crates.io for the current version: `cargo add spectral-prosody`.
+
+## Speech and beats
+
+```rust
+use spectral_prosody::*;
+
+// time, energy, pitch (Hz), duration, spectral centroid
+let nodes: Vec<ProsodyNode> = (0..8)
+    .map(|i| ProsodyNode::new(i as f64 * 0.5, 1.0, 220.0 + i as f64 * 5.0, 0.25, 3000.0))
+    .collect();
+let graph = ProsodyGraph::build_knn(nodes, 3, 1.0).unwrap();
+let layers = RhythmExtractor::new(5).extract(&graph).unwrap(); // smallest eigenvalues first
+let phrases = PhraseSegmenter::new(4).segment(&graph).unwrap(); // runs of consecutive nodes
+let notes = layers_to_midi(&layers, &graph.nodes, 120.0).unwrap();
+```
 
 ## Modules
 
@@ -15,6 +34,8 @@ Poetry traditions have spectral fingerprints — the eigenvalues of graph Laplac
 | `iso_breath` | Test the conjecture that breath-constrained meters produce isospectral graphs regardless of language. |
 | `dial_scan` | Connect to dial-theory: spectral distance between traditions as a dial dimension. |
 | `linalg` | Gaussian elimination and Jacobi eigenvalue method from scratch. No external math dependencies. |
+| `prosody`, `rhythm`, `phrase` | Time-proximity graph of beats or syllables, its low eigenpairs, and phrase cuts. |
+| `feature`, `midi` | Energy, spectral centroid and autocorrelation pitch; export as MIDI notes. |
 
 ## Core Types
 
@@ -29,10 +50,11 @@ let line = MetricalLine::new(
 );
 
 // Build a graph from multiple lines
-let graph = MetricalGraph::from_lines(&lines);
+let lines = vec![line.clone(), line];
+let graph = MetricalGraph::from_lines(&lines).unwrap();
 
 // Extract spectral signature
-let signature = SpectralSignature::from_graph(&graph, "English Iambic Pentameter");
+let signature = laplacian_scan::SpectralSignature::from_graph(&graph, "English Iambic Pentameter");
 println!("Fiedler value: {}", signature.fiedler_value());
 println!("Spectral radius: {}", signature.spectral_radius());
 
@@ -41,6 +63,8 @@ let abab = RhymeScheme::from_str("ABAB");
 println!("Spectral radius: {}", abab.spectral_radius());
 
 // Compare traditions spectrally
+let sig_en = signature;
+let sig_fr = laplacian_scan::SpectralSignature::from_graph(&graph, "French");
 let distance = sig_en.distance_to(&sig_fr);
 let similarity = sig_en.cosine_similarity(&sig_fr);
 ```
@@ -50,8 +74,8 @@ let similarity = sig_en.cosine_similarity(&sig_fr);
 ### Graph Construction
 Lines of poetry become nodes. Edge weights encode metrical similarity:
 
-```
-w(i,j) = 0.6 × stress_similarity(i,j) + 0.4 × syllable_distance(i,j)
+```text
+w(i,j) = 0.6 × stress_similarity(i,j) + 0.4 × (1 − min(syllable_distance(i,j), 10) / 10)
 ```
 
 ### Laplacian Eigenvalues
@@ -63,20 +87,27 @@ The unnormalized graph Laplacian `L = D - A` encodes metrical structure in its s
 ### Jacobi Eigenvalue Method
 Eigenvalues are computed via the Jacobi iterative method — rotations annihilate off-diagonal entries of the symmetric Laplacian matrix. Converges for all real symmetric matrices.
 
-### Cheeger Constant
-The Cheeger constant `h(G)` measures the "bottleneck" of the metrical graph:
+### Cheeger bound
+For the normalized Laplacian, the conductance `h` of a graph satisfies
 
-```
-h²/2 ≤ λ₂ ≤ 2h
+```text
+λ₂/2 ≤ h ≤ √(2λ₂)
 ```
 
-Approximated as `h ≈ √(2λ₂)`.
+`cheeger_constant()` returns the upper bound `√(2λ₂)`, not `h` itself. `expected_traversal_time()` is Kemeny's constant of the random walk, Σ 1/λ over the non-zero eigenvalues, and is infinite for a graph that is not connected.
 
 ### Iso-Breath Conjecture
-Meters constrained by human breath capacity (~1 breath unit ≈ 10-16 syllables) produce isospectral graph structures regardless of language family. Iambic pentameter (English, 10 syllables), Sanskrit sloka (16 syllables), and French alexandrine (12 syllables) all inhabit a narrow region of spectral space.
+The conjecture is that meters constrained by breath produce isospectral graphs regardless of language. This crate does not test it. An earlier example built each tradition from three identical lines, which gives the same complete graph for every tradition whatever the metre, so it was removed.
+
+### Rhyme schemes
+ABAB, AABB and ABBA are all two pairs of rhyming lines, so their graphs have the same spectrum. `classify()` tells them apart by position, not by eigenvalues.
 
 ### Dial Theory
-Each eigenvalue index becomes a "dial dimension" along which traditions vary. The full dial-space distance between traditions captures structural divergence beyond simple syllable counting.
+Each eigenvalue index becomes a "dial dimension" along which traditions vary.
+
+## Limits
+- At most 1024 lines or nodes. Where a number cannot be computed the result is NaN, empty or an error.
+- Pitch is found per frame (up to 16384 samples) and only for periods up to half a frame.
 
 ## Testing
 
@@ -84,7 +115,7 @@ Each eigenvalue index becomes a "dial dimension" along which traditions vary. Th
 cargo test
 ```
 
-65 tests covering:
+The tests cover:
 - Metrical graph construction and Laplacian properties
 - Jacobi eigenvalue computation (identity, 2×2, 3×3 path graph)
 - Gaussian elimination (identity, general, singular)
@@ -93,7 +124,6 @@ cargo test
 - Cheeger constant computation
 - Random walk traversal time (Kemeny's constant)
 - Tradition embedding and dimensionality reduction
-- Iso-breath conjecture validation
 - Dial-space construction and proximity ranking
 - Serde roundtrips for all public types
 

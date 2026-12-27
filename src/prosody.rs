@@ -1,5 +1,6 @@
 use crate::error::ProsodyError;
 use crate::feature::ProsodyFeature;
+use crate::linalg::MAX_NODES;
 
 /// A single node in the prosody graph (beat / syllable / onset).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -13,15 +14,62 @@ pub struct ProsodyNode {
 
 /// Weighted graph built from prosody features.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawGraph")]
 pub struct ProsodyGraph {
     pub nodes: Vec<ProsodyNode>,
     pub edges: Vec<Vec<f64>>,
     pub laplacian: Vec<Vec<f64>>,
 }
 
+#[derive(serde::Deserialize)]
+struct RawGraph {
+    nodes: Vec<ProsodyNode>,
+    edges: Vec<Vec<f64>>,
+    laplacian: Vec<Vec<f64>>,
+}
+
+impl TryFrom<RawGraph> for ProsodyGraph {
+    type Error = ProsodyError;
+    fn try_from(r: RawGraph) -> Result<Self, ProsodyError> {
+        let graph = ProsodyGraph {
+            nodes: r.nodes,
+            edges: r.edges,
+            laplacian: r.laplacian,
+        };
+        graph.check()?;
+        Ok(graph)
+    }
+}
+
+fn check_nodes(nodes: &[ProsodyNode]) -> Result<(), ProsodyError> {
+    if nodes.len() < 2 {
+        return Err(ProsodyError::InsufficientNodes {
+            got: nodes.len(),
+            need: 2,
+        });
+    }
+    let finite = |n: &ProsodyNode| {
+        [n.time, n.energy, n.pitch, n.duration, n.spectral_centroid]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    if nodes.len() > MAX_NODES || !nodes.iter().all(finite) {
+        return Err(ProsodyError::InvalidParameter(format!(
+            "at most {MAX_NODES} nodes, all with finite values"
+        )));
+    }
+    Ok(())
+}
+
 impl ProsodyNode {
     pub fn new(time: f64, energy: f64, pitch: f64, duration: f64, spectral_centroid: f64) -> Self {
-        Self { time, energy, pitch, duration, spectral_centroid }
+        Self {
+            time,
+            energy,
+            pitch,
+            duration,
+            spectral_centroid,
+        }
     }
 }
 
@@ -35,8 +83,11 @@ impl ProsodyGraph {
         if n < 2 {
             return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
         }
-        if sigma <= 0.0 {
-            return Err(ProsodyError::InvalidParameter("sigma must be positive".into()));
+        check_nodes(&nodes)?;
+        if !(sigma.is_finite() && sigma > 0.0) {
+            return Err(ProsodyError::InvalidParameter(
+                "sigma must be positive".into(),
+            ));
         }
         let k = k.min(n - 1).max(1);
 
@@ -53,7 +104,7 @@ impl ProsodyGraph {
                     (j, (dt * dt + de * de * 0.01 + dp * dp * 0.0001).sqrt())
                 })
                 .collect();
-            dists.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            dists.sort_by(|a, b| a.1.total_cmp(&b.1));
 
             for &(j, _d) in dists.iter().take(k) {
                 let dt = nodes[i].time - nodes[j].time;
@@ -64,7 +115,11 @@ impl ProsodyGraph {
         }
 
         let laplacian = Self::compute_laplacian(&edges);
-        Ok(Self { nodes, edges, laplacian })
+        Ok(Self {
+            nodes,
+            edges,
+            laplacian,
+        })
     }
 
     /// Build a fully connected graph with Gaussian kernel weighting.
@@ -73,8 +128,11 @@ impl ProsodyGraph {
         if n < 2 {
             return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
         }
-        if sigma <= 0.0 {
-            return Err(ProsodyError::InvalidParameter("sigma must be positive".into()));
+        check_nodes(&nodes)?;
+        if !(sigma.is_finite() && sigma > 0.0) {
+            return Err(ProsodyError::InvalidParameter(
+                "sigma must be positive".into(),
+            ));
         }
 
         let mut edges = vec![vec![0.0_f64; n]; n];
@@ -88,7 +146,11 @@ impl ProsodyGraph {
         }
 
         let laplacian = Self::compute_laplacian(&edges);
-        Ok(Self { nodes, edges, laplacian })
+        Ok(Self {
+            nodes,
+            edges,
+            laplacian,
+        })
     }
 
     /// Compute the unnormalized graph Laplacian: L = D - W.
@@ -105,6 +167,23 @@ impl ProsodyGraph {
             }
         }
         lap
+    }
+
+    /// Check that the matrices fit the nodes and hold finite values.
+    pub fn check(&self) -> Result<(), ProsodyError> {
+        check_nodes(&self.nodes)?;
+        let n = self.nodes.len();
+        let fits = |m: &[Vec<f64>]| {
+            m.len() == n
+                && m.iter()
+                    .all(|r| r.len() == n && r.iter().all(|v| v.is_finite()))
+        };
+        if !fits(&self.edges) || !fits(&self.laplacian) {
+            return Err(ProsodyError::InvalidParameter(
+                "matrices do not fit the nodes".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Number of nodes.
@@ -149,8 +228,14 @@ pub fn graph_from_features(
     if n < 2 {
         return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
     }
-    if energies.values.len() != n || pitches.values.len() != n || durations.values.len() != n || centroids.values.len() != n {
-        return Err(ProsodyError::InvalidParameter("all feature vectors must have the same length".into()));
+    if energies.values.len() != n
+        || pitches.values.len() != n
+        || durations.values.len() != n
+        || centroids.values.len() != n
+    {
+        return Err(ProsodyError::InvalidParameter(
+            "all feature vectors must have the same length".into(),
+        ));
     }
 
     let nodes: Vec<ProsodyNode> = (0..n)
@@ -244,7 +329,8 @@ mod tests {
         let durations = ProsodyFeature::new("dur", vec![0.25; n], 1.0);
         let centroids = ProsodyFeature::new("centroid", vec![3000.0; n], 1.0);
 
-        let graph = graph_from_features(times, energies, pitches, durations, centroids, 3, 1.0).unwrap();
+        let graph =
+            graph_from_features(times, energies, pitches, durations, centroids, 3, 1.0).unwrap();
         assert_eq!(graph.len(), 6);
     }
 
@@ -256,7 +342,9 @@ mod tests {
         let durations = ProsodyFeature::new("dur", vec![0.25; 3], 1.0);
         let centroids = ProsodyFeature::new("centroid", vec![3000.0; 3], 1.0);
 
-        assert!(graph_from_features(times, energies, pitches, durations, centroids, 3, 1.0).is_err());
+        assert!(
+            graph_from_features(times, energies, pitches, durations, centroids, 3, 1.0).is_err()
+        );
     }
 
     #[test]

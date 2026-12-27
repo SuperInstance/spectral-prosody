@@ -1,4 +1,5 @@
 use crate::error::ProsodyError;
+use crate::linalg::symmetric_eigen;
 use crate::prosody::ProsodyGraph;
 
 /// A single rhythmic layer extracted from the graph Laplacian spectrum.
@@ -14,145 +15,62 @@ pub struct RhythmLayer {
 pub struct RhythmExtractor {
     /// Maximum number of layers to extract.
     pub max_layers: usize,
-    /// Convergence tolerance for power iteration.
-    pub tolerance: f64,
-    /// Maximum iterations per eigenpair.
-    pub max_iterations: usize,
 }
 
 impl Default for RhythmExtractor {
     fn default() -> Self {
-        Self {
-            max_layers: 10,
-            tolerance: 1e-8,
-            max_iterations: 1000,
-        }
+        Self { max_layers: 10 }
     }
 }
 
 impl RhythmExtractor {
     pub fn new(max_layers: usize) -> Self {
-        Self {
-            max_layers,
-            ..Default::default()
-        }
+        Self { max_layers }
     }
 
-    /// Extract rhythmic layers from the graph Laplacian using power iteration + deflation.
+    /// The `max_layers` smallest eigenpairs of the graph Laplacian, ascending.
     ///
-    /// Low eigenvalues → macro rhythm (long periods).
-    /// High eigenvalues → micro rhythm (short periods).
+    /// Low eigenvalues → macro rhythm (slow variation over the sequence).
+    /// Higher eigenvalues → finer variation. `period` is 2π/√λ, a relative
+    /// scale and not a measured time, and is capped at four times the span.
     pub fn extract(&self, graph: &ProsodyGraph) -> Result<Vec<RhythmLayer>, ProsodyError> {
-        let n = graph.nodes.len();
-        if n < 2 {
-            return Err(ProsodyError::InsufficientNodes { got: n, need: 2 });
-        }
+        graph.check()?;
+        let (values, vectors) = symmetric_eigen(&graph.laplacian).ok_or_else(|| {
+            ProsodyError::DecompositionFailed(
+                "Laplacian is not symmetric, or no convergence".into(),
+            )
+        })?;
+        let times = graph.nodes.iter().map(|n| n.time);
+        let span =
+            times.clone().fold(f64::NEG_INFINITY, f64::max) - times.fold(f64::INFINITY, f64::min);
 
-        let num_layers = self.max_layers.min(n);
-        let mut layers = Vec::with_capacity(num_layers);
-        let mut deflated = graph.laplacian.clone();
-
-        for k in 0..num_layers {
-            let (eigenvalue, eigenvector) = self.power_iteration(&deflated, n)?;
-
-            // Deflate: remove this eigenpair contribution
-            for i in 0..n {
-                for j in 0..n {
-                    deflated[i][j] -= eigenvalue * eigenvector[i] * eigenvector[j];
+        Ok(values
+            .into_iter()
+            .zip(vectors)
+            .take(self.max_layers)
+            .map(|(value, eigenvector)| {
+                // Rounding can put a zero eigenvalue a little below zero.
+                let eigenvalue = value.max(0.0);
+                let period = if eigenvalue > 1e-12 {
+                    (std::f64::consts::TAU / eigenvalue.sqrt()).min(span * 4.0)
+                } else {
+                    span * 4.0
+                };
+                RhythmLayer {
+                    eigenvalue,
+                    eigenvector,
+                    period,
+                    strength: 1.0 / (1.0 + eigenvalue),
                 }
-            }
-
-            // Map eigenvalue to rhythmic period.
-            // Using total time span as reference.
-            let total_time = graph.nodes.last().unwrap().time - graph.nodes.first().unwrap().time;
-            let period = if eigenvalue.abs() > 1e-12 {
-                2.0 * std::f64::consts::PI / eigenvalue.sqrt().max(1e-12)
-            } else {
-                total_time * 2.0 // near-zero eigenvalue → very long period
-            };
-
-            // Strength proportional to 1/eigenvalue (lower eigenvalues = stronger structure)
-            let max_eigenvalue = eigenvalue.max(1e-12);
-            let strength = 1.0 / (1.0 + max_eigenvalue);
-
-            layers.push(RhythmLayer {
-                eigenvalue,
-                eigenvector,
-                period: period.min(total_time * 4.0),
-                strength,
-            });
-
-            // Stop if eigenvalue is essentially zero (disconnected components exhausted)
-            if eigenvalue.abs() < self.tolerance && k > 0 {
-                break;
-            }
-        }
-
-        // Sort by eigenvalue ascending
-        layers.sort_by(|a, b| a.eigenvalue.partial_cmp(&b.eigenvalue).unwrap());
-
-        Ok(layers)
-    }
-
-    /// Power iteration to find the dominant eigenvector of a matrix.
-    fn power_iteration(&self, matrix: &[Vec<f64>], n: usize) -> Result<(f64, Vec<f64>), ProsodyError> {
-        // Start with a random-ish initial vector (deterministic seed via index)
-        let mut v: Vec<f64> = (0..n).map(|i| 1.0 + (i as f64) * 0.01).collect();
-        Self::normalize(&mut v);
-
-        let mut eigenvalue = 0.0_f64;
-
-        for _ in 0..self.max_iterations {
-            // Matrix-vector multiply
-            let mut mv = vec![0.0; n];
-            for i in 0..n {
-                for j in 0..n {
-                    mv[i] += matrix[i][j] * v[j];
-                }
-            }
-
-            // Rayleigh quotient for eigenvalue estimate
-            let new_eigenvalue: f64 = mv.iter().zip(&v).map(|(m, vi)| m * vi).sum();
-
-            Self::normalize(&mut mv);
-
-            // Check convergence
-            if (new_eigenvalue - eigenvalue).abs() < self.tolerance {
-                eigenvalue = new_eigenvalue;
-                v = mv;
-                break;
-            }
-            eigenvalue = new_eigenvalue;
-            v = mv;
-        }
-
-        // Ensure eigenvalue is non-negative (Laplacian is PSD)
-        eigenvalue = eigenvalue.max(0.0);
-
-        Ok((eigenvalue, v))
-    }
-
-    fn normalize(v: &mut [f64]) {
-        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm > 1e-15 {
-            for x in v.iter_mut() {
-                *x /= norm;
-            }
-        }
+            })
+            .collect())
     }
 }
 
 /// Compute the algebraic connectivity (Fiedler value) — the second smallest eigenvalue.
 pub fn algebraic_connectivity(graph: &ProsodyGraph) -> Result<f64, ProsodyError> {
-    let extractor = RhythmExtractor::new(2);
-    let layers = extractor.extract(graph)?;
-    if layers.len() >= 2 {
-        Ok(layers[1].eigenvalue)
-    } else if layers.len() == 1 {
-        Ok(layers[0].eigenvalue)
-    } else {
-        Ok(0.0)
-    }
+    let layers = RhythmExtractor::new(2).extract(graph)?;
+    Ok(layers[1].eigenvalue)
 }
 
 #[cfg(test)]
@@ -246,7 +164,13 @@ mod tests {
             nodes.push(ProsodyNode::new(i as f64 * 0.3, 1.0, 220.0, 0.15, 3000.0));
         }
         for i in 0..5 {
-            nodes.push(ProsodyNode::new(10.0 + i as f64 * 0.3, 1.0, 220.0, 0.15, 3000.0));
+            nodes.push(ProsodyNode::new(
+                10.0 + i as f64 * 0.3,
+                1.0,
+                220.0,
+                0.15,
+                3000.0,
+            ));
         }
         let graph = ProsodyGraph::build_full(nodes, 1.0).unwrap();
         let extractor = RhythmExtractor::new(5);

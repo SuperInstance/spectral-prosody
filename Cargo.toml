@@ -1,9 +1,9 @@
 [package]
 repository = "https://github.com/SuperInstance/spectral-prosody"
 name = "spectral-prosody"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Spectral graph theory applied to metrical patterns across languages"
+description = "Graph Laplacian spectra for speech prosody (phrases, pitch, MIDI) and verse metre (line graphs, rhyme schemes)"
 license = "MIT"
 
 [dependencies]
